@@ -35,7 +35,7 @@
 ### 安装到另一台 Linux 电脑
 
 ```bash
-git clone https://github.com/guiwushengzhe-prog/-.git piano-light-studio
+git clone https://github.com/guiwushengzhe-prog/piano-light.git piano-light-studio
 cd piano-light-studio
 ./setup.sh
 ./run.sh

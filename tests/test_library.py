@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -40,6 +41,61 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(server.load_library_project("a" * 32), self.project)
         with self.assertRaises(ValueError):
             server.load_library_project("../outside")
+
+    def test_library_refresh_only_reads_new_or_replaced_scores(self):
+        first, second = "a" * 32, "b" * 32
+        self.project["title"] = "练习 A"
+        self.save(first, self.project)
+        self.save(second, self.project)
+        with patch.object(server, "load_library_project", wraps=server.load_library_project) as load:
+            initial = server.library_entries()
+            self.assertEqual(load.call_count, 2)
+            initial[0]["title"] = "调用者修改"
+            self.assertTrue(all(item["title"] == "练习 A" for item in server.library_entries()))
+            self.assertEqual(load.call_count, 2)
+
+            path = self.runtime / first / "project.json"
+            stat = path.stat()
+            replacement = path.with_suffix(".tmp")
+            replacement.write_text(json.dumps({**self.project, "title": "练习 B"}, ensure_ascii=False),
+                                   encoding="utf-8")
+            os.utime(replacement, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            replacement.replace(path)
+            updated = {item["id"]: item["title"] for item in server.library_entries()}
+            self.assertEqual(updated, {first: "练习 B", second: "练习 A"})
+            self.assertEqual(load.call_count, 3)
+
+            path.unlink()
+            self.assertEqual([item["id"] for item in server.library_entries()], [second])
+            self.assertEqual(load.call_count, 3)
+
+    def test_library_retries_incomplete_scores(self):
+        project_id = "e" * 32
+        self.save(project_id, self.project)
+        path = self.runtime / project_id / "project.json"
+        self.assertEqual(len(server.library_entries()), 1)
+        data = path.read_bytes()
+        path.write_bytes(data[:10])
+        self.assertEqual(server.library_entries(), [])
+        path.write_bytes(data)
+        self.assertEqual(server.library_entries()[0]["id"], project_id)
+
+    def test_score_replaced_during_read_is_retried(self):
+        project_id = "f" * 32
+        self.save(project_id, self.project)
+        path = self.runtime / project_id / "project.json"
+        read = server.load_library_project
+
+        def replace_after_read(ident):
+            previous = read(ident)
+            replacement = path.with_suffix(".tmp")
+            replacement.write_text(json.dumps({**self.project, "title": "新版练习曲"}), encoding="utf-8")
+            replacement.replace(path)
+            return previous
+
+        with patch.object(server, "load_library_project", side_effect=replace_after_read):
+            self.assertEqual(server.library_entries(), [])
+        self.assertEqual(server.library_entries()[0]["title"], "新版练习曲")
 
     def test_history_loads_without_in_memory_jobs(self):
         self.save("a" * 32, self.project)

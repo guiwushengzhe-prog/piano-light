@@ -25,6 +25,8 @@ MAX_UPLOAD = 64 * 1024 * 1024
 JOBS = {}
 JOB_LOCK = threading.Lock()
 IMPORT_LOCK = threading.Lock()
+LIBRARY_LOCK = threading.Lock()
+LIBRARY_SUMMARIES = {}
 MIDI_EVENT_LOCK = threading.Lock()
 MIDI_EVENT = {"sequence": 0, "pitch": None, "velocity": None, "received_at": None}
 CALIBRATION_LOCK = threading.Lock()
@@ -84,17 +86,34 @@ def source_audio_path(directory):
     return None
 
 
+def _score_file_stamp(stat):
+    # A replacement may retain the original file's size and modification time.
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def library_entries():
-    entries = []
-    for path in RUNTIME.glob("*/project.json"):
-        try:
-            project = load_library_project(path.parent.name)
-            entries.append({"id": path.parent.name, "title": project.get("title", "未命名练习"),
-                            "note_count": len(project["notes"]), "bpm": project.get("bpm"),
-                            "duration": project.get("duration"), "updated_at": path.stat().st_mtime})
-        except (OSError, ValueError, TypeError):
-            continue
-    return sorted(entries, key=lambda entry: entry["updated_at"], reverse=True)
+    with LIBRARY_LOCK:
+        current = {}
+        for path in RUNTIME.glob("*/project.json"):
+            try:
+                stat = path.stat()
+                stamp = _score_file_stamp(stat)
+                cached = LIBRARY_SUMMARIES.get(path)
+                if cached is None or cached[0] != stamp:
+                    project = load_library_project(path.parent.name)
+                    if _score_file_stamp(path.stat()) != stamp:
+                        continue  # Retry the changing project on the next listing.
+                    entry = {"id": path.parent.name, "title": project.get("title", "未命名练习"),
+                             "note_count": len(project["notes"]), "bpm": project.get("bpm"),
+                             "duration": project.get("duration"), "updated_at": stat.st_mtime}
+                    cached = (stamp, entry)
+                current[path] = cached
+            except (OSError, ValueError, TypeError):
+                continue
+        LIBRARY_SUMMARIES.clear()
+        LIBRARY_SUMMARIES.update(current)
+    return sorted((dict(entry) for _, entry in current.values()),
+                  key=lambda entry: entry["updated_at"], reverse=True)
 
 
 def process_import(job_id, path, filename, options):
